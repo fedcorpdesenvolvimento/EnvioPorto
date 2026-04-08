@@ -1,0 +1,148 @@
+import customtkinter as ctk
+import fdb
+import pandas as pd
+from tkinter import messagebox
+from tkcalendar import DateEntry
+from datetime import datetime
+
+# --- CONFIGURAÇÕES DO BANCO ---
+DB_CONFIG = {
+    'host': '192.168.0.6',
+    'database': r'E:\SISTEMA\BASE_CHEQUE\BASE\FATURA.GDB', 
+    'user': 'SYSDBA',
+    'password': 'masterkey',
+    'charset': 'ASCII'
+}
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Gerador de Relatórios - Vida")
+        self.geometry("450x650")
+        
+        # UI - Cabeçalho
+        ctk.CTkLabel(self, text="Data de Vigência:", font=("Arial", 14, "bold")).pack(pady=(20, 5))
+        self.calendario = DateEntry(self, width=12, background='darkblue', foreground='white', date_pattern='dd/mm/yyyy')
+        self.calendario.pack(pady=5)
+
+        ctk.CTkLabel(self, text="Selecione os Subgrupos:", font=("Arial", 14, "bold")).pack(pady=(20, 5))
+        self.scroll_frame = ctk.CTkScrollableFrame(self, width=380, height=300)
+        self.scroll_frame.pack(pady=10)
+
+        self.checkboxes = []
+        self.carregar_subgrupos()
+
+        self.btn_gerar = ctk.CTkButton(self, text="Gerar Planilha", command=self.processar, fg_color="green", hover_color="darkgreen")
+        self.btn_gerar.pack(pady=20)
+
+    def carregar_subgrupos(self):
+        try:
+            conn = fdb.connect(**DB_CONFIG)
+            cur = conn.cursor()
+            cur.execute("SELECT NOME_SUBGRP FROM SUBGRUPOSEGURADORA ORDER BY NOME_SUBGRP")
+            for row in cur.fetchall():
+                cb = ctk.CTkCheckBox(self.scroll_frame, text=row[0])
+                cb.pack(anchor="w", padx=10, pady=5)
+                self.checkboxes.append(cb)
+            conn.close()
+        except Exception as e:
+            messagebox.showerror("Erro", f"Erro ao carregar subgrupos: {e}")
+
+    def processar(self):
+        # 1. Preparação da Data (converte para o formato que o Firebird aceita: MM/DD/YYYY)
+        data_ptbr = self.calendario.get()
+        data_objeto = datetime.strptime(data_ptbr, '%d/%m/%Y')
+        data_firebird = data_objeto.strftime('%m/%d/%Y')
+        
+        selecionados = [cb.cget("text") for cb in self.checkboxes if cb.get() == 1]
+        
+        if not selecionados:
+            messagebox.showwarning("Atenção", "Selecione ao menos um subgrupo!")
+            return
+
+        try:
+            conn = fdb.connect(**DB_CONFIG)
+            cur = conn.cursor()
+
+            # Limpa a tabela temporária antes de começar o novo processamento
+            cur.execute("DELETE FROM TEMP_RELATORIO_VIDA")
+
+            cur.execute("DELETE FROM TEMP_RELATORIO_VIDA2")
+            
+            for nome_sub in selecionados:
+                # PASSO 1: Buscar o código do subgrupo
+                cur.execute("SELECT SUBGRUPO FROM SUBGRUPOSEGURADORA WHERE NOME_SUBGRP = ?", (nome_sub,))
+                res_sub = cur.fetchone()
+                if not res_sub: continue
+                id_subgrupo = res_sub[0]
+
+                # PASSO 2: Buscar faturas correspondentes
+                query_faturas = f"""
+                    select fat.fatura
+                    from faturas fat 
+                    left join apolices apo on apo.administradora=fat.administradora
+                                         and apo.apolice=fat.apolice and apo.seq = fat.seq
+                    where fat.status = 'A'
+                      and (('{data_firebird}' between fat.dt_ini_vig and fat.dt_fim_vig) or (fat.dt_ini_vig = '{data_firebird}'))
+                      and apo.subporto = '{id_subgrupo}'
+                    group by fat.fatura, fat.dt_ini_vig, fat.dt_fim_vig
+                """
+                
+                cur.execute(query_faturas)
+                faturas_rows = cur.fetchall()
+
+           # LOOP 2: Percorre as faturas encontradas para este subgrupo
+                for row in faturas_rows:
+                    num_fatura = row[0]
+                    # PASSO 3: Executa a procedure para CADA fatura encontrada
+                    cur.execute("EXECUTE PROCEDURE GERA_REL_PLA_SISTEMA(?)", (num_fatura,))
+                    
+                    cur.execute("INSERT INTO TEMP_RELATORIO_VIDA2 SELECT * FROM TEMP_RELATORIO_VIDA")
+                
+                # Commit após processar todas as faturas de um subgrupo
+                conn.commit()
+
+            # PASSO 4: Gerar Planilha Final
+
+            qry_tempo = """select trv.coestip administradora,trv.apolice,trv.fatura,
+       trv.posto,trv.seq_posto,vp.nome_posto,
+       trv.nome,trv.documento,trv.sexo,trv.nasc,
+       trv.dt_ini_vig,trv.dt_fim_vig,
+       trv.produto,trv.subporto,
+       trv.cobertura1,trv.valor1,
+       trv.cobertura2,trv.valor2
+from temp_relatorio_vida2 trv left join vida_postos vp on vp.administradora = trv.administradora
+and vp.posto=trv.posto and vp.seq_posto = trv.seq_posto
+order by 1,2,3"""
+
+            # df = pd.read_sql("SELECT * FROM TEMP_RELATORIO_VIDA2", conn)
+            df = pd.read_sql(qry_tempo, conn)
+                  
+            if df.empty:
+                messagebox.showinfo("Aviso", "Nenhum dado encontrado para os filtros selecionados.")
+            else:
+               # --- FORMATAÇÃO DE DATAS PARA PT-BR ---
+                # Lista das colunas que são data no seu banco
+                colunas_data = ['NASC', 'DT_INI_VIG', 'DT_FIM_VIG']
+                
+                for col in colunas_data:
+                    if col in df.columns:
+                        # Converte para data e depois para o formato brasileiro
+                        df[col] = pd.to_datetime(df[col]).dt.strftime('%d/%m/%Y')
+                # --------------------------------------
+
+                data_str = data_ptbr.replace('/', '-')
+                
+                nome_final = f"Subgrupo_{id_subgrupo}_Relatorio_{data_str}.xlsx"
+                nome_arquivo = f"Relatorio_Vida_{data_ptbr.replace('/', '-')}.xlsx"
+                df.to_excel(nome_final, index=False)
+                messagebox.showinfo("Sucesso", f"Planilha '{nome_final}' gerada com sucesso!")
+            
+            conn.close()
+            
+        except Exception as e:
+            messagebox.showerror("Erro Crítico", f"Erro durante o processamento: {e}")
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()
