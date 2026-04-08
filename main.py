@@ -1,7 +1,7 @@
 import customtkinter as ctk
 import fdb
 import pandas as pd
-from tkinter import messagebox, ttk, filedialog  # Adicione o filedialog aqui
+from tkinter import messagebox, ttk, filedialog 
 from tkcalendar import DateEntry
 from datetime import datetime
 
@@ -21,9 +21,24 @@ class App(ctk.CTk):
         self.geometry("450x750") # Aumentado para acomodar os novos botões
         
         # UI - Cabeçalho
-        ctk.CTkLabel(self, text="Data de Vigência:", font=("Arial", 14, "bold")).pack(pady=(20, 5))
-        self.calendario = DateEntry(self, width=12, background='darkblue', foreground='white', date_pattern='dd/mm/yyyy')
-        self.calendario.pack(pady=5)
+        ctk.CTkLabel(self, text="Data de Vigência:", font=("Arial", 18, "bold")).pack(pady=(20, 5))
+        self.calendario_frame = ctk.CTkFrame(self)
+        self.calendario_frame.pack(pady=20, padx=20, fill="x")
+                        
+        # Calendário com tamanho aumentado
+        self.calendario = DateEntry(
+            self.calendario_frame, 
+            width=20,              # Largura do campo (aumentado de 12 para 20)
+            background='darkblue', 
+            foreground='white', 
+            date_pattern='dd/mm/yyyy',
+            font=('Arial', 12),    # Fonte maior para melhor visualização
+            borderwidth=2,         # Borda mais grossa para destacar
+            relief="solid"
+        )
+        self.calendario.pack(pady=10, padx=10, fill="x", expand=True)
+        #self.calendario = DateEntry(self, width=26, background='darkblue', foreground='white', date_pattern='dd/mm/yyyy')   
+        #self.calendario.pack(pady=15)
 
         ctk.CTkLabel(self, text="Selecione os Subgrupos:", font=("Arial", 14, "bold")).pack(pady=(20, 5))
         self.scroll_frame = ctk.CTkScrollableFrame(self, width=380, height=300)
